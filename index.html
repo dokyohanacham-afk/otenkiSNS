@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>お天気ユートピア - リアルタイムSNS</title>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    
+    <style>
+        :root { --bg-color: #f0f8ff; --main-color: #3498db; }
+        body { font-family: Arial, sans-serif; background-color: var(--bg-color); margin: 0; padding: 20px; display: flex; justify-content: center; }
+        #app { width: 100%; max-width: 500px; background: white; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); padding: 20px; }
+        h1 { text-align: center; color: var(--main-color); font-size: 24px; }
+        .weather-info { background: #e8f4fd; padding: 10px; border-radius: 8px; margin-bottom: 20px; font-size: 14px; text-align: center; }
+        .post-form textarea { width: 100%; height: 60px; padding: 10px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 6px; resize: none; }
+        .post-form button { width: 100%; padding: 10px; background-color: var(--main-color); color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; margin-top: 5px; }
+        .error-msg { color: #e74c3c; font-size: 12px; margin-top: 5px; }
+        .timeline { margin-top: 20px; }
+        .post { border-bottom: 1px solid #eee; padding: 15px 0; }
+        .post-user { font-weight: bold; font-size: 14px; color: #555; }
+        .post-text { margin: 5px 0 0 0; font-size: 16px; }
+    </style>
+</head>
+<body>
+
+<div id="app">
+    <h1>🌤️ お天気ユートピア (共有版)</h1>
+    
+    <div class="weather-info">
+        <strong>現在の東京の天気情報:</strong> 
+        <span v-if="currentWeather">{{ currentWeather }}</span>
+        <span v-else>読み込み中...</span>
+    </div>
+
+    <div class="post-form">
+        <textarea v-model="newPost" placeholder="今の天気を共有しよう！（天気以外の話題はポリシー違反になります）"></textarea>
+        <button @click="submitPost">お天気ポストを投稿</button>
+        <p v-if="errorMessage" class="error-msg">⚠️ {{ errorMessage }}</p>
+    </div>
+
+    <div class="timeline">
+        <div class="post" v-for="(post, index) in posts" :key="index">
+            <span class="post-user">{{ post.user }}</span>
+            <p class="post-text">{{ post.text }}</p>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+  // Firebaseの必要な機能をインポート
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+  import { getFirestore, collection, addDoc, query, orderBy, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+  // TODO: あなたのFirebaseプロジェクトの設定情報に置き換えてください
+  const firebaseConfig = {
+  apiKey: "AIzaSyA7Zx1-AAYKxhQrhWkwNlmRjpC7qvmsLxI",
+  authDomain: "otenkisns-96ce9.firebaseapp.com",
+  projectId: "otenkisns-96ce9",
+  storageBucket: "otenkisns-96ce9.firebasestorage.app",
+  messagingSenderId: "950261182665",
+  appId: "1:950261182665:web:fa13b65fd4472481e9dd18",
+  measurementId: "G-1HXMQQHE4Q"
+};
+
+  // Firebaseの初期化
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  // Vue.jsの起動
+  const { createApp } = Vue;
+
+  createApp({
+      data() {
+          return {
+              currentWeather: '',
+              newPost: '',
+              errorMessage: '',
+              posts: [], // データベースからリアルタイムに同期するため最初は空
+              weatherKeywords: ['晴', '雨', '曇', '雪', '風', '暑', '寒', '天', '傘', '台風', '気圧']
+          }
+      },
+      mounted() {
+          this.fetchWeather();
+          this.syncTimeline(); // Firebaseとのリアルタイム同期を開始
+      },
+      methods: {
+          // 気象庁APIから天気を取得
+          async fetchWeather() {
+              try {
+                  const response = await fetch('https://www.jma.go.jp/bosai/forecast/data/overview_forecast/130000.json');
+                  const data = await response.json();
+                  this.currentWeather = data.text.substring(0, 80) + '...';
+              } catch (error) {
+                  this.currentWeather = '天気データの取得に失敗しました';
+              }
+          },
+
+          // 独自機能：タイムラインをデータベースとリアルタイム同期（ここがFirebaseの強み）
+          syncTimeline() {
+              // postsコレクションから、作成日時(createdAt)の新しい順に並び替えるクエリ
+              const q = query(collection(db, "posts"), orderBy("createdAt", "desc"));
+              
+              // データベースに変更があったら自動で実行されるリスナー
+              onSnapshot(q, (snapshot) => {
+                  this.posts = [];
+                  snapshot.forEach((doc) => {
+                      this.posts.push(doc.data());
+                  });
+              });
+          },
+
+          // 投稿処理（検閲をパスしたらデータベースへ保存）
+          async submitPost() {
+              this.errorMessage = '';
+
+              if (!this.newPost.trim()) {
+                  this.errorMessage = '文字を入力してください。';
+                  return;
+              }
+
+              // 検閲チェック
+              const hasWeatherWord = this.weatherKeywords.some(keyword => this.newPost.includes(keyword));
+              if (!hasWeatherWord) {
+                  this.errorMessage = 'ポリシー違反：天気以外の話題は禁止されています。';
+                  return;
+              }
+
+              try {
+                  // Firebaseの「posts」コレクションにデータを追加保存する
+                  await addDoc(collection(db, "posts"), {
+                      user: '匿名のお天気さん',
+                      text: this.newPost,
+                      createdAt: new Date() // 並び替え用のタイムスタンプ
+                  });
+                  this.newPost = ''; // 入力欄を空にする
+              } catch (e) {
+                  this.errorMessage = '投稿に失敗しました。';
+                  console.error("Error adding document: ", e);
+              }
+          }
+      }
+  }).mount('#app');
+</script>
+
+</body>
+</html>
